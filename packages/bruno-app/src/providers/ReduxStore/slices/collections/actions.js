@@ -1,11 +1,13 @@
 import { collectionSchema, environmentSchema, itemSchema } from '@usebruno/schema';
-import { parseQueryParams, extractPromptVariables, getDataTypeFromValue, resolveEnvironmentInheritance } from '@usebruno/common/utils';
+import { parseQueryParams, extractPromptVariables, getDataTypeFromValue, nextCopyName, resolveEnvironmentInheritance } from '@usebruno/common/utils';
 import { DEFAULT_HTTP_ITEM_SETTINGS } from '@usebruno/common';
 import { REQUEST_TYPES, DEFAULT_COLLECTION_FORMAT, VARIABLE_ADD_SCOPES } from 'utils/common/constants';
 import cloneDeep from 'lodash/cloneDeep';
 import filter from 'lodash/filter';
 import find from 'lodash/find';
 import get from 'lodash/get';
+import isEqual from 'lodash/isEqual';
+import map from 'lodash/map';
 import set from 'lodash/set';
 import trim from 'lodash/trim';
 import path, { normalizePath, isPathExternalToBasePath } from 'utils/common/path';
@@ -60,6 +62,7 @@ import {
   updateRunnerConfiguration as _updateRunnerConfiguration,
   updateActiveConnections,
   saveRequest as _saveRequest,
+  saveRequests as _saveRequests,
   saveEnvironment as _saveEnvironment,
   saveEnvironmentExtends as _saveEnvironmentExtends,
   updateEnvironmentColor as _updateEnvironmentColor,
@@ -89,7 +92,8 @@ import {
 } from './index';
 
 import { each } from 'lodash';
-import { closeAllCollectionTabs, closeTabs as _closeTabs, focusTab, restoreTabs, reopenLastClosedTab, setSidebarRevealRequest } from 'providers/ReduxStore/slices/tabs';
+import { closeAllCollectionTabs, closeTabs as _closeTabs, clearExampleEditModesForItems, focusTab, reopenLastClosedTab, setSidebarRevealRequest } from 'providers/ReduxStore/slices/tabs';
+import { restoreCollectionTabs } from 'providers/ReduxStore/slices/mock-server/actions';
 import { clearOpenApiSyncTabState } from 'providers/ReduxStore/slices/openapi-sync';
 import { removeCollectionFromWorkspace } from 'providers/ReduxStore/slices/workspaces';
 import { resolveRequestFilename } from 'utils/common/platform';
@@ -97,6 +101,7 @@ import { interpolateUrl, parsePathParams, splitOnFirst } from 'utils/url/index';
 import { sendCollectionOauth2Request as _sendCollectionOauth2Request } from 'utils/network/index';
 import {
   getGlobalEnvironmentVariables,
+  getGlobalEnvironmentName,
   findCollectionByPathname,
   getReorderedItemsInTargetDirectory,
   resetSequencesInFolder,
@@ -106,10 +111,12 @@ import {
   getTreePathFromCollectionToItem,
   mergeHeaders,
   isPathOrDescendant,
-  isCollectionItemCollapsed
+  isCollectionItemCollapsed,
+  getWorkspaceDrafts,
+  flattenItems
 } from 'utils/collections/index';
 import { sanitizeName } from 'utils/common/regex';
-import { applyScriptEnvVars, getScriptModifiedKeys, writesCollidingSecrets, DUPLICATE_SECRET_NAMES_ERROR } from 'utils/environments';
+import { applyScriptEnvVars, getScriptModifiedKeys, writesCollidingSecrets, DUPLICATE_SECRET_NAMES_ERROR, isEnvironmentValidationError } from 'utils/environments';
 import { getInvalidVariableNames, invalidVariableNamesError } from 'utils/common/variables';
 import { safeParseJSON, safeStringifyJSON } from 'utils/common/index';
 import { resolveInheritedAuth } from 'utils/auth';
@@ -126,10 +133,6 @@ import {
   hydrateCollectionTabs,
   hydrateSnapshotLookups
 } from 'utils/snapshot';
-
-// Display name for a cloned/pasted item: always "<source> copy" (semantic).
-// Filename uniqueness is resolved silently by the electron main process
-const copyDisplayName = (originalName) => `${originalName} copy`;
 
 export const renameCollection = (newName, collectionUid) => (dispatch, getState) => {
   const state = getState();
@@ -165,6 +168,7 @@ export const saveRequest = (itemUid, collectionUid, silent = false) => (dispatch
       return reject();
     }
 
+    const savedDraft = findItemInCollection(collection, itemUid).draft;
     const itemToSave = transformRequestToSaveToFilesystem(item);
     const { ipcRenderer } = window;
 
@@ -178,7 +182,8 @@ export const saveRequest = (itemUid, collectionUid, silent = false) => (dispatch
         dispatch(
           _saveRequest({
             itemUid,
-            collectionUid
+            collectionUid,
+            savedDraft
           })
         );
       })
@@ -268,11 +273,23 @@ export const saveMultipleRequests = (items) => (dispatch, getState) => {
 
     ipcRenderer
       .invoke('renderer:save-multiple-requests', itemsToSave)
+      .then(() => {
+        const savedDraftsByCollection = new Map();
+        each(items, (item) => {
+          if (!savedDraftsByCollection.has(item.collectionUid)) {
+            savedDraftsByCollection.set(item.collectionUid, []);
+          }
+          savedDraftsByCollection.get(item.collectionUid).push({ itemUid: item.uid, savedDraft: item.draft });
+        });
+        savedDraftsByCollection.forEach((savedDrafts, collectionUid) => {
+          dispatch(_saveRequests({ collectionUid, savedDrafts }));
+        });
+      })
       .then(resolve)
-      .catch((err) => {
-        toast.error('Failed to save requests!');
-        reject(err);
-      });
+      .catch(reject);
+  }).catch((err) => {
+    toast.error(err?.name === 'ValidationError' ? err.message : 'Failed to save requests!');
+    throw err;
   });
 };
 
@@ -437,6 +454,80 @@ export const saveMultipleFolders = (folderDrafts) => (dispatch, getState) => {
   });
 };
 
+export const saveAllWorkspaceDrafts = () => async (dispatch, getState) => {
+  const state = getState();
+  const { workspaces, activeWorkspaceUid } = state.workspaces;
+  const { collectionDrafts, folderDrafts, requestDrafts, fileDrafts, environmentDrafts, transientRequestDrafts } = getWorkspaceDrafts({
+    collections: state.collections.collections,
+    workspaces,
+    activeWorkspace: workspaces.find((w) => w.uid === activeWorkspaceUid)
+  });
+
+  const saves = [];
+
+  if (collectionDrafts.length > 0) {
+    saves.push(dispatch(saveMultipleCollections(collectionDrafts)));
+  }
+  if (folderDrafts.length > 0) {
+    saves.push(dispatch(saveMultipleFolders(folderDrafts)));
+  }
+  const requestDraftsByCollection = new Map();
+  requestDrafts.forEach((draft) => {
+    if (!requestDraftsByCollection.has(draft.collectionUid)) {
+      requestDraftsByCollection.set(draft.collectionUid, []);
+    }
+    requestDraftsByCollection.get(draft.collectionUid).push(draft);
+  });
+  requestDraftsByCollection.forEach((collectionRequestDrafts, collectionUid) => {
+    saves.push(
+      dispatch(saveMultipleRequests(collectionRequestDrafts))
+        .then(() => {
+          const savedCollection = findCollectionByUid(getState().collections.collections, collectionUid);
+          const submittedUids = new Set(collectionRequestDrafts.map((draft) => draft.uid));
+          const itemUids = flattenItems(savedCollection ? savedCollection.items : [])
+            .filter((item) => submittedUids.has(item.uid) && !item.draft)
+            .map((item) => item.uid);
+          dispatch(clearExampleEditModesForItems({ itemUids }));
+        })
+    );
+  });
+  fileDrafts.forEach(({ content, itemUid, collectionUid }) => {
+    saves.push(
+      dispatch(saveFile(content, itemUid, collectionUid, true)).catch((err) => {
+        toast.error(err?.message || 'Failed to save file!');
+        throw err;
+      })
+    );
+  });
+  environmentDrafts.forEach(({ variables, environmentUid, collectionUid }) => {
+    saves.push(
+      dispatch(saveEnvironment(variables, environmentUid, collectionUid))
+        .then(() => {
+          const collection = findCollectionByUid(getState().collections.collections, collectionUid);
+          const currentDraft = collection ? collection.environmentsDraft : null;
+          if (currentDraft && currentDraft.environmentUid === environmentUid && isEqual(currentDraft.variables, variables)) {
+            dispatch(clearEnvironmentsDraft({ collectionUid }));
+          }
+        })
+        .catch((err) => {
+          toast.error(isEnvironmentValidationError(err) ? err.message : 'Failed to save environment');
+          throw err;
+        })
+    );
+  });
+
+  if (saves.length > 0) {
+    const results = await Promise.allSettled(saves);
+    if (results.every((result) => result.status === 'fulfilled')) {
+      toast.success('Changes saved successfully');
+    }
+  }
+
+  transientRequestDrafts.forEach((draft) => {
+    dispatch(saveRequest(draft.uid, draft.collectionUid, true)).catch(() => null);
+  });
+};
+
 export const sendCollectionOauth2Request = (collectionUid, itemUid) => (dispatch, getState) => {
   const state = getState();
   const { globalEnvironments, activeGlobalEnvironmentUid } = state.globalEnvironments;
@@ -455,6 +546,7 @@ export const sendCollectionOauth2Request = (collectionUid, itemUid) => (dispatch
       activeGlobalEnvironmentUid
     });
     collectionCopy.globalEnvironmentVariables = globalEnvironmentVariables;
+    collectionCopy.globalEnvironmentName = getGlobalEnvironmentName({ globalEnvironments, activeGlobalEnvironmentUid });
 
     const environment = resolveEnvironmentInheritance({
       environments: collectionCopy.environments,
@@ -499,6 +591,7 @@ export const wsConnectOnly = (item, collectionUid) => (dispatch, getState) => {
       activeGlobalEnvironmentUid
     });
     collectionCopy.globalEnvironmentVariables = globalEnvironmentVariables;
+    collectionCopy.globalEnvironmentName = getGlobalEnvironmentName({ globalEnvironments, activeGlobalEnvironmentUid });
 
     const environment = resolveEnvironmentInheritance({
       environments: collectionCopy.environments,
@@ -611,6 +704,7 @@ export const sendRequest = (item, collectionUid) => (dispatch, getState) => {
       activeGlobalEnvironmentUid
     });
     collectionCopy.globalEnvironmentVariables = globalEnvironmentVariables;
+    collectionCopy.globalEnvironmentName = getGlobalEnvironmentName({ globalEnvironments, activeGlobalEnvironmentUid });
 
     const requestUid = uuid();
     itemCopy.requestUid = requestUid;
@@ -751,6 +845,7 @@ export const runCollectionFolder
         activeGlobalEnvironmentUid
       });
       collectionCopy.globalEnvironmentVariables = globalEnvironmentVariables;
+      collectionCopy.globalEnvironmentName = getGlobalEnvironmentName({ globalEnvironments, activeGlobalEnvironmentUid });
 
       const folder = findItemInCollection(collectionCopy, folderUid);
 
@@ -1023,9 +1118,9 @@ export const pasteItem = (targetCollectionUid, targetItemUid = null) => (dispatc
 
         // Handle folder pasting
         if (isItemAFolder(copiedItem)) {
-          // Display name becomes "<source> copy"; electron resolves the
+          // Display name takes the next free copy slot in the destination; electron resolves the
           // filesystem name uniqueness silently.
-          const newName = copyDisplayName(copiedItem.name);
+          const newName = nextCopyName(copiedItem.name, map(existingItems, (i) => i.name));
           const newFilename = sanitizeName(newName);
 
           set(copiedItem, 'name', newName);
@@ -1038,9 +1133,9 @@ export const pasteItem = (targetCollectionUid, targetItemUid = null) => (dispatc
 
           await ipcRenderer.invoke('renderer:clone-folder', copiedItem, fullPathname, targetCollection.pathname);
         } else {
-          // Handle request pasting — display name "<source> copy"
+          // Handle request pasting — display name takes the next free copy slot in the destination;
           // electron resolves the filename uniqueness and returns the path actually used.
-          const newName = copyDisplayName(copiedItem.name);
+          const newName = nextCopyName(copiedItem.name, map(existingItems, (i) => i.name));
           const newFilename = sanitizeName(newName);
 
           const filename = resolveRequestFilename(newFilename, targetCollection.format);
@@ -1999,6 +2094,7 @@ export const loadGrpcMethodsFromReflection = (item, collectionUid, url) => async
       activeGlobalEnvironmentUid
     });
     collectionCopy.globalEnvironmentVariables = globalEnvironmentVariables;
+    collectionCopy.globalEnvironmentName = getGlobalEnvironmentName({ globalEnvironments, activeGlobalEnvironmentUid });
     const environment = resolveEnvironmentInheritance({
       environments: collectionCopy.environments,
       targetEnvironment: findEnvironmentInCollection(collectionCopy, collectionCopy.activeEnvironmentUid)
@@ -2048,6 +2144,7 @@ export const generateGrpcurlCommand = (item, collectionUid) => async (dispatch, 
       activeGlobalEnvironmentUid
     });
     collectionCopy.globalEnvironmentVariables = globalEnvironmentVariables;
+    collectionCopy.globalEnvironmentName = getGlobalEnvironmentName({ globalEnvironments, activeGlobalEnvironmentUid });
     const environment = resolveEnvironmentInheritance({
       environments: collectionCopy.environments,
       targetEnvironment: findEnvironmentInCollection(collectionCopy, collectionCopy.activeEnvironmentUid)
@@ -2444,7 +2541,7 @@ export const addSecretToEnvironment = ({ collectionUid, environmentScope, name, 
     environmentScope,
     environmentUid,
     update: (variables, environment) => {
-      if (variables.some((variable) => variable.name === name)) {
+      if (variables.some((variable) => variable.name === name && variable.secret)) {
         throw new Error(`"${name}" already exists in ${environment.name}`);
       }
       return resolveOrCreateEnabledVariable(variables, name, value, true).updatedVariables;
@@ -2487,6 +2584,10 @@ export const removeVariableFromScope = ({ collectionUid, scope, ownerUid, variab
  */
 export const updateVariableInScope = (variableName, newValue, scopeInfo, collectionUid) => (dispatch, getState) => {
   return new Promise((resolve, reject) => {
+    const announceSaved = (existingVariable) => {
+      toast.success(`Variable "${variableName}" ${existingVariable ? 'updated' : 'created'}`);
+    };
+
     if (!scopeInfo || !variableName) {
       return reject(new Error('Invalid scope information or variable name'));
     }
@@ -2525,9 +2626,7 @@ export const updateVariableInScope = (variableName, newValue, scopeInfo, collect
           // not pre-resolving a secret-name collision here
           // saveEnvironment's writesCollidingSecrets guard rejects it instead.
           return dispatch(saveEnvironment(updatedVariables, environment.uid, collectionUid))
-            .then(() => {
-              toast.success(`Variable "${variableName}" ${variable ? 'updated' : 'created'}`);
-            })
+            .then(() => announceSaved(variable))
             .then(resolve)
             .catch(reject);
         }
@@ -2552,7 +2651,8 @@ export const updateVariableInScope = (variableName, newValue, scopeInfo, collect
           }
 
           // Save collection root to persist the changes
-          return dispatch(saveCollectionSettings(collectionUid))
+          return dispatch(saveCollectionSettings(collectionUid, null, true))
+            .then(() => announceSaved(variable))
             .then(resolve)
             .catch(reject);
         }
@@ -2579,7 +2679,8 @@ export const updateVariableInScope = (variableName, newValue, scopeInfo, collect
           }
 
           // Save folder root to persist the changes
-          return dispatch(saveFolderRoot(collectionUid, folder.uid))
+          return dispatch(saveFolderRoot(collectionUid, folder.uid, true))
+            .then(() => announceSaved(variable))
             .then(resolve)
             .catch(reject);
         }
@@ -2607,6 +2708,7 @@ export const updateVariableInScope = (variableName, newValue, scopeInfo, collect
 
           // Save request to persist the changes
           return dispatch(saveRequest(item.uid, collectionUid, true))
+            .then(() => announceSaved(variable))
             .then(resolve)
             .catch(reject);
         }
@@ -2633,9 +2735,7 @@ export const updateVariableInScope = (variableName, newValue, scopeInfo, collect
             variables: updatedVariables,
             environmentUid: activeGlobalEnvUid
           }))
-            .then(() => {
-              toast.success(`Variable "${variableName}" ${variable ? 'updated' : 'created'}`);
-            })
+            .then(() => announceSaved(variable))
             .then(resolve)
             .catch(reject);
         }
@@ -3136,7 +3236,7 @@ export const openCollectionEvent = (uid, pathname, brunoConfig, options = {}) =>
         .then((snapshotLookups) => hydrateCollectionTabs(
           existingCollection,
           dispatch,
-          restoreTabs,
+          restoreCollectionTabs,
           snapshotLookups,
           workspacePathname,
           true
@@ -3304,7 +3404,7 @@ export const importCollection = (collection, collectionLocation, options = {}) =
 
       const result = await ipcRenderer.invoke('renderer:import-collection', collection, collectionLocation, {
         format: options.format || DEFAULT_COLLECTION_FORMAT,
-        rawOpenAPISpec: options.rawOpenAPISpec
+        rawOpenAPISpecs: options.rawOpenAPISpecs
       });
       const importedPaths = result.success.items;
 
@@ -3574,7 +3674,7 @@ export const mountCollection
             const collection = getState().collections.collections.find((c) => c.uid === collectionUid);
             if (collection?.pathname) {
               if (!skipTabRestore) {
-                await hydrateCollectionTabs(collection, dispatch, restoreTabs, null, workspacePathname);
+                await hydrateCollectionTabs(collection, dispatch, restoreCollectionTabs, null, workspacePathname);
               }
 
               const collectionSnapshotState = await window.ipcRenderer
