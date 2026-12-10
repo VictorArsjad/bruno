@@ -73,6 +73,18 @@ const createTerminalForSession = (sessionId, terminalTheme) => {
     allowProposedApi: true
   });
 
+  // Ctrl+` toggles Dev Tools even while the terminal has focus: don't send it to the shell,
+  // and let the Hotkeys provider handle it (Mousetrap ignores events from the xterm textarea).
+  terminal.attachCustomKeyEventHandler((event) => {
+    if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key === '`') {
+      if (event.type === 'keydown') {
+        window.dispatchEvent(new CustomEvent('terminal:toggle-devtools'));
+      }
+      return false;
+    }
+    return true;
+  });
+
   const fitAddon = new FitAddon();
   terminal.loadAddon(fitAddon);
 

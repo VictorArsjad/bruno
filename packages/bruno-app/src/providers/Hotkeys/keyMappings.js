@@ -79,7 +79,9 @@ export const KEY_BINDING_SECTIONS = [
   {
     heading: 'Developer Tool',
     bindings: {
-      openTerminal: { mac: 'command+bind+t', windows: 'ctrl+bind+t', name: 'Open in Terminal' } // D
+      openTerminal: { mac: 'command+bind+t', windows: 'ctrl+bind+t', name: 'Open in Terminal' }, // D
+      // Ctrl+` (not Cmd/Ctrl+T) so it can also be pressed while the terminal has focus
+      toggleTerminal: { mac: 'ctrl+bind+`', windows: 'ctrl+bind+`', name: 'Toggle Terminal' }
     }
   },
   {
