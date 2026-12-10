@@ -1,20 +1,25 @@
 # Release workflow for Poodle (this fork).
 #
 # How to cut a release:
-#   1. Bump "version" in packages/bruno-electron/package.json on main
-#      (small PR, merged by a human).
-#   2. Actions tab -> "Release" -> Run workflow -> enter the same version
-#      (e.g. 0.2.0) -> Run. Must be run from the main branch.
-#   3. Approve the run in the "release" environment gate (one click).
+#   1. Actions tab -> "Release" -> Run workflow -> enter the version to
+#      release (e.g. 0.2.0) -> Run. Must be run from the main branch.
+#   2. Approve the run in the "release" environment gate (one click).
 #      Requires required reviewers configured on the `release` environment
 #      (Settings -> Environments -> release). Without reviewers the gate
-#      passes automatically.
-#   4. The workflow validates the version against package.json, creates the
-#      v<version> tag, builds macOS/Windows/Linux binaries on native runners,
-#      uploads them to a draft GitHub Release, then publishes the release.
+#      passes automatically. Approving approves the version bump below.
+#   3. The workflow bumps "version" in
+#      packages/bruno-electron/package.json, commits and pushes that bump
+#      directly to main, creates the v<version> tag on the bump commit,
+#      builds macOS/Windows/Linux binaries on native runners, uploads them
+#      to a draft GitHub Release, then publishes the release.
 #
-# Pushing a v* tag manually also triggers the same flow (steps 3-4), with
-# the approval gate in front.
+# Pushing a v* tag manually also triggers the builds (steps 2-3 minus the
+# bump), with the approval gate in front. The tag must match the version
+# already bumped on main.
+#
+# Re-running with the same version is safe: the bump is skipped when
+# package.json already matches, and existing tag/release/assets are reused
+# (--clobber on upload).
 
 name: Release
 
@@ -22,7 +27,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to release. Must match packages/bruno-electron/package.json (e.g. 0.1.0 or v0.1.0)'
+        description: 'Version to release (e.g. 0.2.0 or v0.2.0). Bumped in package.json on main after approval.'
         required: true
         type: string
   push:
@@ -49,7 +54,7 @@ jobs:
         run: echo "Release approved - continuing."
 
   validate:
-    name: Validate version and tag
+    name: Bump version and tag
     needs: gate
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -61,31 +66,64 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Resolve and validate version
+      - name: Resolve version
         id: version
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.ref_name }}" != "main" ]; then
-            echo "::error::Run this workflow from the main branch."
-            exit 1
-          fi
-          INPUT="${{ inputs.version }}"
-          INPUT="${INPUT#v}"
           PKG="$(node -p "require('./packages/bruno-electron/package.json').version")"
-          if [ -n "$INPUT" ] && [ "$INPUT" != "$PKG" ]; then
-            echo "::error::Input version '$INPUT' does not match packages/bruno-electron/package.json version '$PKG'. Bump the version on main first."
-            exit 1
-          fi
-          if [ "${{ github.event_name }}" = "push" ]; then
+          echo "current=$PKG" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ github.ref_name }}" != "main" ]; then
+              echo "::error::Run this workflow from the main branch."
+              exit 1
+            fi
+            VERSION="${{ inputs.version }}"
+            VERSION="${VERSION#v}"
+            if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::Version '$VERSION' must look like X.Y.Z (e.g. 0.2.0)."
+              exit 1
+            fi
+          else
+            VERSION="$PKG"
             TAG="${{ github.ref_name }}"
             if [ "v$PKG" != "$TAG" ]; then
-              echo "::error::Tag '$TAG' does not match package version 'v$PKG'. Bump the version on main first."
+              echo "::error::Tag '$TAG' does not match package version 'v$PKG'. Bump the version on main first (or run the workflow manually)."
               exit 1
             fi
           fi
-          echo "version=$PKG" >> "$GITHUB_OUTPUT"
-          echo "tag=v$PKG" >> "$GITHUB_OUTPUT"
-          echo "Releasing v$PKG"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$VERSION (package.json currently at $PKG)"
+
+      - name: Bump version in package.json
+        if: github.event_name == 'workflow_dispatch' && steps.version.outputs.current != steps.version.outputs.version
+        shell: bash
+        env:
+          REL_VER: ${{ steps.version.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "packages/bruno-electron/package.json";
+            const before = fs.readFileSync(p, "utf8");
+            const after = before.replace(/"version":\s*"[^"]+"/, `"version": "${process.env.REL_VER}"`);
+            if (after === before) { console.error("version field not found or unchanged"); process.exit(1); }
+            fs.writeFileSync(p, after);
+            console.log("bumped to " + process.env.REL_VER);
+          '
+          git diff
+
+      - name: Commit version bump to main
+        if: github.event_name == 'workflow_dispatch' && steps.version.outputs.current != steps.version.outputs.version
+        shell: bash
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packages/bruno-electron/package.json
+          git commit -m "chore(release): bump poodle version to $TAG"
+          git push origin HEAD:main
+          echo "Pushed version bump to main"
 
       - name: Create and push tag (manual runs only)
         if: github.event_name == 'workflow_dispatch'
