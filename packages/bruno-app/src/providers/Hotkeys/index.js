@@ -13,6 +13,7 @@ import { saveMultipleRequests, saveMultipleCollections, saveMultipleFolders, sav
 import { toggleSidebarCollapse, savePreferences } from 'providers/ReduxStore/slices/app';
 import { setLocalStorageValue, SIDEBAR_COLLAPSED_KEY } from 'utils/common/localStorage';
 import { openDevtoolsAndSwitchToTerminal } from 'utils/terminal';
+import { closeConsole } from 'providers/ReduxStore/slices/logs';
 import { isEnvironmentValidationError } from 'utils/environments';
 import toast from 'react-hot-toast';
 import { getKeyBindingsForActionAllOS } from './keyMappings';
@@ -296,16 +297,18 @@ export const HotkeysProvider = (props) => {
     return workspaces?.find((w) => w.uid === activeWorkspaceUid);
   });
 
+  const isConsoleOpen = useSelector((state) => state.logs.isConsoleOpen);
+
   useEffect(() => {
-    bindAction('openTerminal', (e) => {
+    const openTerminalForContext = () => {
       // 1. Sidebar focus takes priority
       if (focusedSidebarPath) {
         openDevtoolsAndSwitchToTerminal(dispatch, focusedSidebarPath);
-        return false;
+        return;
       }
       if (focusedSidebarPath === '') {
         // Request focused in sidebar → no-op
-        return false;
+        return;
       }
 
       // 2. No sidebar focus → check active tab type
@@ -315,7 +318,7 @@ export const HotkeysProvider = (props) => {
           const collection = findCollectionByUid(collections, activeTab.collectionUid);
           if (collection?.pathname) {
             openDevtoolsAndSwitchToTerminal(dispatch, collection.pathname);
-            return false;
+            return;
           }
         } else if (activeTab.type === 'folder-settings' && activeTab.collectionUid && activeTab.uid) {
           const collection = findCollectionByUid(collections, activeTab.collectionUid);
@@ -323,7 +326,7 @@ export const HotkeysProvider = (props) => {
             const item = findItemInCollection(collection, activeTab.uid);
             if (item?.pathname) {
               openDevtoolsAndSwitchToTerminal(dispatch, item.pathname);
-              return false;
+              return;
             }
           }
         }
@@ -333,13 +336,39 @@ export const HotkeysProvider = (props) => {
       if (activeWorkspace?.pathname) {
         openDevtoolsAndSwitchToTerminal(dispatch, activeWorkspace.pathname);
       }
+    };
+
+    // Closes Dev Tools if open (any tab), otherwise opens the terminal like openTerminal.
+    const toggleTerminal = () => {
+      if (isConsoleOpen) {
+        dispatch(closeConsole());
+      } else {
+        openTerminalForContext();
+      }
+    };
+
+    bindAction('openTerminal', () => {
+      openTerminalForContext();
       return false;
     });
 
+    bindAction('toggleTerminal', () => {
+      toggleTerminal();
+      return false;
+    });
+
+    // xterm swallows keys while the terminal has focus, so it forwards the toggle key here.
+    const onTerminalToggleRequest = () => {
+      if (keybindingsEnabled) toggleTerminal();
+    };
+    window.addEventListener('terminal:toggle-devtools', onTerminalToggleRequest);
+
     return () => {
       unbindAction('openTerminal');
+      unbindAction('toggleTerminal');
+      window.removeEventListener('terminal:toggle-devtools', onTerminalToggleRequest);
     };
-  }, [focusedSidebarPath, activeTabUid, tabs, collections, activeWorkspace, dispatch, userKeyBindings, keybindingsEnabled]);
+  }, [isConsoleOpen, focusedSidebarPath, activeTabUid, tabs, collections, activeWorkspace, dispatch, userKeyBindings, keybindingsEnabled]);
 
   // Move tab left (active-collection-tabs-only)
   useEffect(() => {
