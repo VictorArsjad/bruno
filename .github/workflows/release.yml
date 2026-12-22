@@ -187,6 +187,23 @@ jobs:
         with:
           ref: ${{ needs.validate.outputs.tag }}
 
+      - name: Verify checked-out version matches tag
+        shell: bash
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          if [ -z "$TAG" ] || [ -z "$VERSION" ]; then
+            echo "::error::Missing validate outputs (tag/version). Re-run the entire workflow, not failed jobs only."
+            exit 1
+          fi
+          PKG="$(node -p "require('./packages/bruno-electron/package.json').version")"
+          if [ "$PKG" != "$VERSION" ] || [ "v$PKG" != "$TAG" ]; then
+            echo "::error::Checked out package.json version '$PKG' does not match release $TAG."
+            exit 1
+          fi
+          echo "Building $TAG (package.json $PKG)"
+
       - name: Setup Node and build shared packages
         uses: ./.github/actions/common/setup-node-deps
 
@@ -226,7 +243,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: build
+    needs: [build, validate]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -235,4 +252,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.validate.outputs.tag }}
-        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+        run: |
+          if [ -z "$TAG" ]; then
+            echo "::error::Missing validate.outputs.tag"
+            exit 1
+          fi
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
