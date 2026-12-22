@@ -276,23 +276,38 @@ const buttonToMenuItemMap: Record<string, string> = {
 
 // Click a response action - handles both visible buttons and menu items
 export const clickResponseAction = async (page: Page, actionTestId: string) => {
-  const actionButton = page.getByTestId(actionTestId).first();
-  if (await actionButton.isVisible()) {
-    await actionButton.click();
-  } else {
-    // Open the menu dropdown (wait for response pane to fully render)
-    const menu = page.getByTestId('response-actions-menu');
-    await menu.waitFor({ state: 'visible', timeout: 15000 });
-    await menu.click();
+  const toolbarButton = page
+    .locator('.response-pane-actions-wrapper .actions-buttons')
+    .getByTestId(actionTestId);
 
-    // Click the corresponding menu item
-    const menuItemId = buttonToMenuItemMap[actionTestId];
-    if (menuItemId) {
-      await page.locator(`[role="menuitem"][data-item-id="${menuItemId}"]`).click();
-    } else {
-      throw new Error(`Unknown action testId: ${actionTestId}. Add mapping to buttonToMenuItemMap.`);
-    }
+  // Snapshot opens a full-window overlay from RequestSnapshotExport in the toolbar row.
+  // On narrow panes that row is CSS-hidden in favor of the overflow menu; the component
+  // stays mounted, so force-clicking it is reliable (menu item clicks can miss the handler).
+  if (actionTestId === 'response-snapshot-btn' && (await toolbarButton.count()) > 0) {
+    await toolbarButton.evaluate((el) => {
+      (el as HTMLElement).click();
+    });
+    return;
   }
+
+  if (await toolbarButton.isVisible()) {
+    await toolbarButton.click();
+    return;
+  }
+
+  // Open the menu dropdown (wait for response pane to fully render)
+  const menu = page.getByTestId('response-actions-menu');
+  await menu.waitFor({ state: 'visible', timeout: 15000 });
+  await menu.click();
+
+  const menuItemId = buttonToMenuItemMap[actionTestId];
+  if (!menuItemId) {
+    throw new Error(`Unknown action testId: ${actionTestId}. Add mapping to buttonToMenuItemMap.`);
+  }
+
+  const menuItem = page.getByTestId(`response-actions-menu-${menuItemId}`);
+  await menuItem.waitFor({ state: 'visible', timeout: 15000 });
+  await menuItem.click();
 };
 
 /**
@@ -327,4 +342,18 @@ export const resetResponse = async (page: Page) => {
 export const readResponsePreviewBody = async (page: Page) => {
   const texts = await page.getByTestId('response-preview-container').locator('.CodeMirror-scroll').allInnerTexts();
   return texts.join('\n');
+};
+
+/**
+ * Read the response preview as parsed JSON, from the CodeMirror document (no line numbers).
+ * Returns null while the preview is empty or only partly loaded, so expect.poll can retry.
+ */
+export const readResponsePreviewJson = async (page: Page): Promise<Record<string, unknown> | null> => {
+  const editor = buildResponseLocators(page).previewContainerCodeMirror();
+  const text = (await editor.evaluate((el) => (el as any).CodeMirror.getValue())) as string;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 };

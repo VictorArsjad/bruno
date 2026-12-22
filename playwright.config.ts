@@ -1,5 +1,9 @@
 import { defineConfig } from '@playwright/test';
 
+// Keep Electron (BRUNO_DEV_PORT) and the rsbuild dev server on the same port during e2e.
+const brunoDevPort = process.env.BRUNO_DEV_PORT || '3099';
+process.env.BRUNO_DEV_PORT = brunoDevPort;
+
 const reporter: any[] = [['list'], ['html'], ['json', { outputFile: 'playwright-report/results.json' }]];
 
 if (process.env.CI) {
@@ -15,6 +19,7 @@ export default defineConfig({
   retries: process.env.CI ? 2 : 0,
   workers: undefined,
   reporter,
+  globalSetup: './e2e/playwright/setup.ts',
 
   use: {
     trace: process.env.CI ? 'on-first-retry' : 'on'
@@ -63,7 +68,7 @@ export default defineConfig({
 
   webServer: [
     {
-      command: 'npm run dev:web',
+      command: `cross-env BRUNO_DEV_PORT=${brunoDevPort} npm run dev --workspace=packages/bruno-app -- --port ${brunoDevPort}`,
       stdout: 'pipe',
       wait: { stdout: /ready\s+built in/i },
       reuseExistingServer: !process.env.CI,
