@@ -182,7 +182,10 @@ jobs:
             os: ubuntu-latest
             dist_cmd: npm run dist:linux --workspace=packages/bruno-electron -- -p never
     steps:
+      # Manual dispatch checks out the pre-bump SHA; validate pushes the bump and tag first.
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
 
       - name: Setup Node and build shared packages
         uses: ./.github/actions/common/setup-node-deps
