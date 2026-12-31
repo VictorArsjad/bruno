@@ -24,7 +24,7 @@ import SendButton from 'components/RequestPane/SendButton';
 import { hasRequestChanges } from 'utils/collections';
 import StyledWrapper from './StyledWrapper';
 import GenerateCodeItem from 'components/Sidebar/Collections/Collection/CollectionItem/GenerateCodeItem/index';
-import ToolHint from 'components/ToolHint';
+import Tooltip from 'ui/Tooltip';
 import toast from 'react-hot-toast';
 import useKeybinding from 'hooks/useKeybinding';
 import useKeybindingDisplayText from 'hooks/useKeybindingDisplayText';
@@ -431,12 +431,7 @@ const QueryUrl = ({ item, collection, handleRun }) => {
             showNewlineArrow={true}
           />
           <div className="flex items-center h-full mx-2 gap-3" id="request-actions">
-            <ToolHint
-              text={generateCodeShortcut ? `Generate Code (${generateCodeShortcut})` : 'Generate Code'}
-              toolhintId="http-generate-code"
-              place="top"
-              positionStrategy="fixed"
-            >
+            <Tooltip content="Generate Code" shortcut={generateCodeShortcut}>
               <div
                 className="flex items-center"
                 data-testid="generate-code-button"
@@ -446,13 +441,8 @@ const QueryUrl = ({ item, collection, handleRun }) => {
               >
                 <IconCode color={theme.requestTabs.icon.color} strokeWidth={1.5} size={20} className="cursor-pointer" />
               </div>
-            </ToolHint>
-            <ToolHint
-              text={saveShortcut ? `Save (${saveShortcut})` : 'Save'}
-              toolhintId="http-save-request"
-              place="top"
-              positionStrategy="fixed"
-            >
+            </Tooltip>
+            <Tooltip content="Save" shortcut={saveShortcut}>
               <div
                 className="flex items-center"
                 data-testid="save-request-button"
@@ -469,7 +459,7 @@ const QueryUrl = ({ item, collection, handleRun }) => {
                   className={`${hasChanges ? 'cursor-pointer' : 'cursor-default'}`}
                 />
               </div>
-            </ToolHint>
+            </Tooltip>
           </div>
         </div>
       </div>
