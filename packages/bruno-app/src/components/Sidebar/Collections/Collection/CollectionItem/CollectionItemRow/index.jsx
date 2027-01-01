@@ -70,6 +70,7 @@ import { getRevealInFolderLabel } from 'utils/common/platform';
 import CreateExampleModal from 'components/ResponseExample/CreateExampleModal';
 import { openDevtoolsAndSwitchToTerminal } from 'utils/terminal';
 import ActionIcon from 'ui/ActionIcon';
+import ContextMenu from 'ui/ContextMenu';
 import MenuDropdown from 'ui/MenuDropdown';
 import { useSidebarAccordion } from 'components/Sidebar/SidebarAccordionContext';
 import useKeybinding from 'hooks/useKeybinding';
@@ -123,7 +124,7 @@ const CollectionItemRow = ({
 
   // We use a single ref for drag and drop.
   const ref = useRef(null);
-  const menuDropdownRef = useRef(null);
+  const [contextMenuPosition, setContextMenuPosition] = useState(null);
 
   const [renameItemModalOpen, setRenameItemModalOpen] = useState(false);
   const [deleteItemModalOpen, setDeleteItemModalOpen] = useState(false);
@@ -460,6 +461,11 @@ const CollectionItemRow = ({
 
   // Handle right-click context menu
   const handleContextMenu = (e) => {
+    // The menu itself is rendered outside the row. A right-click on one of its items must not open the menu again.
+    if (!e.currentTarget.contains(e.target)) {
+      return;
+    }
+
     e.preventDefault();
     e.stopPropagation();
 
@@ -470,7 +476,7 @@ const CollectionItemRow = ({
       return;
     }
 
-    menuDropdownRef.current?.show();
+    setContextMenuPosition({ x: e.clientX, y: e.clientY });
   };
 
   const indents = range(depth);
@@ -912,7 +918,6 @@ const CollectionItemRow = ({
           {!isDragging && !isMultiSelected && (
             <div className="pr-2 collection-actions">
               <MenuDropdown
-                ref={menuDropdownRef}
                 items={buildMenuItems()}
                 placement="bottom-start"
                 data-testid="collection-item-menu"
@@ -931,6 +936,19 @@ const CollectionItemRow = ({
             </div>
           )}
         </div>
+        {contextMenuPosition && (
+          <ContextMenu
+            visible
+            position={contextMenuPosition}
+            items={buildMenuItems()}
+            onClose={() => setContextMenuPosition(null)}
+            placement="bottom-start"
+            offset={[0, 0]}
+            appendTo={dropdownContainerRef?.current || document.body}
+            popperOptions={{ strategy: 'fixed', modifiers: [{ name: 'preventOverflow', options: { altAxis: true } }] }}
+            data-testid="collection-item-menu"
+          />
+        )}
       </div>
 
       {children}
